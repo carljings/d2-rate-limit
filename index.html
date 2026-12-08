@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>限流塔防 · 令牌桶防御战</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='80' font-size='80'>🛡️</text></svg>">
+<style>
+  :root{
+    --bg:#070b16; --panel:rgba(14,21,38,.88); --line:#1c2740;
+    --cyan:#4cc9f0; --gold:#ffd166; --green:#06d6a0; --red:#ef476f;
+    --purple:#b388eb; --txt:#dbe7ff; --dim:#7d8db3;
+  }
+  *{box-sizing:border-box; margin:0; padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--bg); color:var(--txt); overflow:hidden;
+    font-family:-apple-system,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+    display:flex; flex-direction:column;
+  }
+  /* ---------- 顶部 HUD ---------- */
+  #hud{
+    display:flex; align-items:center; gap:10px; padding:8px 14px;
+    background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap;
+  }
+  #hud .title{font-weight:800; font-size:15px; letter-spacing:.5px; margin-right:6px}
+  #hud .title em{color:var(--cyan); font-style:normal}
+  .chip{
+    background:#101a30; border:1px solid var(--line); border-radius:8px;
+    padding:4px 10px; font-size:12.5px; color:var(--dim); white-space:nowrap;
+  }
+  .chip b{color:var(--txt); font-family:ui-monospace,Menlo,Consolas,monospace; font-size:13px}
+  .chip b.ok{color:var(--green)} .chip b.bad{color:var(--red)}
+  #loadwrap{display:flex; align-items:center; gap:8px; min-width:170px}
+  #loadbar{flex:1; height:10px; background:#101a30; border:1px solid var(--line); border-radius:6px; overflow:hidden}
+  #loadbar i{display:block; height:100%; width:0%; background:linear-gradient(90deg,var(--green),var(--gold)); transition:width .15s}
+  #overbar{width:120px; height:10px; background:#101a30; border:1px solid var(--line); border-radius:6px; overflow:hidden}
+  #overbar i{display:block; height:100%; width:0%; background:linear-gradient(90deg,#8b1538,var(--red)); transition:width .15s}
+  .warn{animation:blink 1s infinite; border-color:var(--red)!important; color:var(--red)!important}
+  @keyframes blink{50%{opacity:.45}}
+  .spacer{flex:1}
+  button{
+    background:#16223c; color:var(--txt); border:1px solid var(--line); border-radius:8px;
+    padding:6px 12px; font-size:13px; cursor:pointer; font-family:inherit;
+  }
+  button:hover{background:#1d2d52; border-color:#31497a}
+  button.primary{background:linear-gradient(135deg,#1b6f9c,#14548a); border-color:#2a86c2; font-weight:700}
+  button.primary:hover{background:linear-gradient(135deg,#2183b6,#18619f)}
+  /* ---------- 主区域 ---------- */
+  main{flex:1; display:flex; min-height:0}
+  #stage{flex:1; position:relative; min-width:0; display:flex; align-items:center; justify-content:center; background:radial-gradient(1200px 700px at 60% 40%, #0c1428 0%, var(--bg) 70%)}
+  #game{width:100%; height:100%; display:block}
+  #teach{
+    position:absolute; left:50%; bottom:10px; transform:translateX(-50%);
+    font-size:12.5px; color:var(--dim); background:rgba(10,15,28,.8); border:1px solid var(--line);
+    padding:4px 14px; border-radius:99px; white-space:nowrap; pointer-events:none;
+  }
+  /* ---------- 侧栏 ---------- */
+  #side{width:324px; background:var(--panel); border-left:1px solid var(--line); padding:10px; overflow-y:auto; display:flex; flex-direction:column; gap:10px}
+  .panel{background:#0c1424; border:1px solid var(--line); border-radius:10px; padding:10px}
+  .panel h3{font-size:12px; color:var(--dim); font-weight:600; letter-spacing:1px; margin-bottom:8px}
+  #modes{display:grid; grid-template-columns:1fr 1fr; gap:6px}
+  .mode-btn{padding:7px 4px; font-size:13px; border-radius:8px}
+  .mode-btn.on{background:linear-gradient(135deg,#1b6f9c,#14548a); border-color:var(--cyan); color:#fff; font-weight:700}
+  .srow{margin:8px 0}
+  .srow label{display:flex; justify-content:space-between; font-size:12.5px; margin-bottom:4px}
+  .srow label b{font-family:ui-monospace,Menlo,monospace; color:var(--gold)}
+  input[type=range]{width:100%; accent-color:var(--cyan)}
+  #param-hint{font-size:11.5px; color:var(--dim); line-height:1.5; margin-top:2px}
+  #timebtns{display:flex; gap:6px; flex-wrap:wrap}
+  #timebtns button{flex:1; min-width:64px}
+  canvas.mini{width:100%; height:92px; display:block; background:#0a1120; border:1px solid var(--line); border-radius:6px}
+  .legend{display:flex; gap:12px; font-size:11px; color:var(--dim); margin:4px 0 8px}
+  .legend i{display:inline-block; width:10px; height:3px; border-radius:2px; margin-right:4px; vertical-align:middle}
+  #decision-log{list-style:none; font-size:11.5px; font-family:ui-monospace,Menlo,monospace; color:var(--dim); line-height:1.7}
+  #decision-log .a{color:var(--green)} #decision-log .d{color:var(--red)} #decision-log .q{color:var(--gold)}
+  /* ---------- 覆盖层 ---------- */
+  #overlay{position:fixed; inset:0; background:rgba(4,7,14,.72); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; z-index:10}
+  #overlay.hide{display:none}
+  #ov-card{
+    width:min(620px,92vw); max-height:88vh; overflow-y:auto; background:#0d1526; border:1px solid #2a3c66;
+    border-radius:16px; padding:26px 30px; box-shadow:0 24px 80px rgba(0,0,0,.6);
+  }
+  #ov-card h1{font-size:24px; margin-bottom:4px}
+  #ov-card h1 em{color:var(--cyan); font-style:normal}
+  #ov-card .sub{color:var(--dim); font-size:13.5px; margin-bottom:14px; line-height:1.6}
+  #ov-card .grid{display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:12px 0}
+  #ov-card .stat{background:#101a30; border:1px solid var(--line); border-radius:8px; padding:8px 10px; text-align:center}
+  #ov-card .stat b{display:block; font-size:18px; font-family:ui-monospace,Menlo,monospace}
+  #ov-card .stat span{font-size:11px; color:var(--dim)}
+  #ov-card ul{margin:10px 0 14px 18px; font-size:13px; line-height:1.8; color:var(--txt)}
+  #ov-card ul li::marker{color:var(--cyan)}
+  #ov-card .modes-help{font-size:12.5px; line-height:1.7; color:var(--dim); background:#101a30; border-radius:8px; padding:10px 12px; margin:10px 0}
+  #ov-card .modes-help b{color:var(--txt)}
+  #ov-card .btns{display:flex; gap:10px; margin-top:6px}
+  #ov-card .btns button{flex:1; padding:10px}
+  .rank{font-size:40px; text-align:center; margin:4px 0}
+  @media (max-width:900px){
+    #side{display:none}
+  }
+</style>
+</head>
+<body>
+
+<header id="hud">
+  <span class="title">限流塔防 <em>Token Bucket Defense</em></span>
+  <span class="chip">波次 <b id="c-wave">-</b></span>
+  <span class="chip">时间 <b id="c-time">00:00</b></span>
+  <span class="chip">总请求 <b id="c-total">0</b></span>
+  <span class="chip">放行 <b id="c-pass" class="ok">0</b></span>
+  <span class="chip">拒绝 <b id="c-rej" class="bad">0</b></span>
+  <span class="chip">可用率 <b id="c-avail">100%</b></span>
+  <div id="loadwrap" class="chip">负载 <div id="loadbar"><i></i></div></div>
+  <div class="chip">过载 <div id="overbar"><i></i></div></div>
+  <span class="chip" id="warn-load" style="display:none">⚠ 高负载</span>
+  <span class="chip" id="warn-sla" style="display:none">⚠ 拒绝率过高</span>
+  <span class="spacer"></span>
+  <button id="b-help">玩法</button>
+  <button id="b-restart">↺ 重开</button>
+</header>
+
+<main>
+  <div id="stage">
+    <canvas id="game"></canvas>
+    <div id="teach">目标：守住服务器，同时保住可用率 ≥ 80%</div>
+  </div>
+
+  <aside id="side">
+    <div class="panel">
+      <h3>限流算法</h3>
+      <div id="modes">
+        <button class="mode-btn on" data-mode="token">令牌桶</button>
+        <button class="mode-btn" data-mode="leaky">漏桶</button>
+        <button class="mode-btn" data-mode="fixed">固定窗口</button>
+        <button class="mode-btn" data-mode="sliding">滑动窗口</button>
+      </div>
+      <div class="srow">
+        <label><span id="p1lab">生成速率 R（个/秒）</span><b id="p1val">6.0</b></label>
+        <input type="range" id="p1" min="1" max="16" step="0.5" value="6">
+      </div>
+      <div class="srow">
+        <label><span id="p2lab">桶容量 B（个）</span><b id="p2val">8</b></label>
+        <input type="range" id="p2" min="1" max="40" step="1" value="8">
+      </div>
+      <div id="param-hint">R ≈ 服务器容量(6/秒) 最稳；B 用来吸收短突发。</div>
+    </div>
+
+    <div class="panel">
+      <h3>时间控制</h3>
+      <div id="timebtns">
+        <button id="b-pause">⏸ 暂停</button>
+        <button id="b-step">⏭ 单步</button>
+        <button id="b-speed">⏩ ×1</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h3>实时曲线</h3>
+      <div class="legend"><span><i style="background:var(--purple)"></i>到达速率</span><span><i style="background:var(--green)"></i>放行速率</span><span><i style="background:#fff3"></i>容量 6/s</span></div>
+      <canvas class="mini" id="ch1"></canvas>
+      <div class="legend" style="margin-top:8px"><span><i style="background:var(--gold)"></i></span><span id="ch2lab">桶内令牌</span></div>
+      <canvas class="mini" id="ch2"></canvas>
+    </div>
+
+    <div class="panel">
+      <h3>决策日志（最近）</h3>
+      <ul id="decision-log"><li>等待开始…</li></ul>
+    </div>
+  </aside>
+</main>
+
+<div id="overlay">
+  <div id="ov-card"></div>
+</div>
+
+<script>
+'use strict';
+/* =========================================================================
+ * 限流塔防 —— 令牌桶防御战
+ * 核心：固定步长仿真（SIM_DT），speed 通过每帧多跑整数 tick 实现；
+ *       全部逻辑用仿真时间，暂停天然冻结；__game 为自动化测试 API。
+ * ========================================================================= */
+
+/* ---------- 工具 ---------- */
+const TAU = Math.PI * 2;
+const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+const lerp  = (a, b, k) => a + (b - a) * k;
+function mulberry32(seed){
+  let a = seed >>> 0;
+  return function(){
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function fmtT(s){ s = Math.max(0, s|0); return String((s/60)|0).padStart(2,'0') + ':' + String(s%60).padStart(2,'0'); }
+function fmtP(x){ return (Math.round(x * 1000) / 10).toFixed(1) + '%'; }
+function fmt1(x){ return (Math.round(x * 10) / 10).toFixed(1); }
+
+/* ---------- 几何与全局配置 ---------- */
+const W = 1280, H = 720;                 // 逻辑坐标
+const LANES = 5;
+const LANE_Y = [];
+for (let i = 0; i < LANES; i++) LANE_Y.push(185 + i * 103);
+const X_PORTAL = 66, X_GATE = 600, X_SERVER = 1110;
+
+const SIM_DT   = 1 / 30;                 // 固定仿真步长
+const C_RPS    = 6;                      // 服务器处理能力（请求/秒）
+const OVER_K   = 0.11;                   // 过热系数：每 (到达-C) rps 每秒积热（经仿真标定：全放行必死、R≈C 安全）
+const OVER_DEC = 0.05;                   // 冷却速率
+const TAU_ARR  = 1.2, TAU_PASS = 1.0, TAU_SPAWN = 1.0;
+const SLA      = 0.80;                   // 可用率底线
+
+const WAVES = [
+  { dur: 20, base: 2.0, wob: 0,   bursts: [],                                  name: '第 1 波 · 平稳流量（热身）' },
+  { dur: 25, base: 3.0, wob: 0,   bursts: [{t:6,d:5,a:3.5},{t:16,d:5,a:3.5}], name: '第 2 波 · 突发脉冲' },
+  { dur: 25, base: 3.5, wob: 0.8, bursts: [{t:8,d:4,a:2.5},{t:17,d:4,a:2.5}], name: '第 3 波 · 波动流量' },
+  { dur: 30, base: 3.5, wob: 0.4, bursts: [{t:4,d:3,a:3},{t:11,d:3,a:3},{t:18,d:3,a:3},{t:25,d:3,a:3}], name: '第 4 波 · 高频脉冲' },
+  { dur: 30, base: 4.0, wob: 0,   bursts: [{t:10,d:8,a:6.5}],                  name: '第 5 波 · 流量洪峰 ⚠' },
+];
+const TRAVEL_V = 150, FLY_V = 230;       // 行进/放行飞行速度 px/s
+
+/* ---------- 限流器（四种算法，统一接口） ----------
+ * decide(req, t) -> 'allow' | 'deny' | 'queue'
+ * update(dt, t)                                  chartVal()/chartMax() 供曲线
+ */
+class TokenBucket {
+  constructor(p1, p2){ this.kind='token'; this.set(p1, p2); }
+  set(p1, p2){ this.R = p1; this.B = p2; if (this.tokens === undefined) this.tokens = Math.min(this.B, 4); this.tokens = Math.min(this.tokens, this.B); }
+  update(dt){ this.tokens = Math.min(this.B, this.tokens + this.R * dt); }
+  decide(){ if (this.tokens >= 1){ this.tokens -= 1; return 'allow'; } return 'deny'; }
+  chartVal(){ return this.tokens; } chartMax(){ return this.B; }
+  why(ok){ return ok ? `消耗令牌（剩 ${fmt1(this.tokens)}）` : `桶空（${fmt1(this.tokens)}/1）`; }
+}
+class LeakyBucket {
+  constructor(p1, p2){ this.kind='leaky'; this.set(p1, p2); }
+  set(p1, p2){
+    this.R = p1; this.B = p2;
+    if (this.credit === undefined) this.credit = 0;
+    if (!this.queue) this.queue = [];
+    if (this.queue.length > this.B){
+      // 缩容时被挤出的排队请求显式结算为拒绝，避免永久滞留
+      const dropped = this.queue.splice(this.B);
+      for (const req of dropped){
+        req.state = 'denied'; req.dieT = G.t;
+        G.rejected++;
+        fx429(req.x, req.y - 14);
+        pushLog('d', `t=${fmt1(G.t)} #${req.id} 拒绝 · 队列缩容挤出（${this.queue.length}/${this.B}）`);
+      }
+    }
+  }
+  update(dt, t, release){   // 签名与其余限流器对齐：tick 统一传 (dt, t, 回调)
+    this.credit += this.R * dt;
+    while (this.credit >= 1 && this.queue.length){ this.credit -= 1; release(this.queue.shift()); }
+    this.credit = Math.min(this.credit, 1); // 防止无限囤积信用
+  }
+  decide(req){ if (this.queue.length < this.B){ this.queue.push(req); return 'queue'; } return 'deny'; }
+  chartVal(){ return this.queue.length; } chartMax(){ return this.B; }
+  why(ok){ return ok ? `入队等待（${this.queue.length}/${this.B}）` : `队列满（${this.queue.length}/${this.B}）`; }
+}
+class FixedWindow {
+  constructor(p1, p2){ this.kind='fixed'; this.set(p1, p2); }
+  set(p1, p2){ this.B = p1; this.T = p2; if (this.count === undefined){ this.count = 0; this.wStart = 0; } this.count = Math.min(this.count, this.B); }
+  update(dt, t){ if (t - this.wStart >= this.T){ this.wStart += Math.floor((t - this.wStart) / this.T) * this.T; this.count = 0; } }
+  decide(req, t){ this.update(0, t); if (this.count < this.B){ this.count += 1; return 'allow'; } return 'deny'; }
+  chartVal(){ return this.count; } chartMax(){ return this.B; }
+  winProg(t){ return clamp((t - this.wStart) / this.T, 0, 1); }
+  why(ok){ return ok ? `窗口内放行 ${this.count}/${this.B}` : `窗口限额已满 ${this.count}/${this.B}`; }
+}
+class SlidingWindow {
+  constructor(p1, p2){ this.kind='sliding'; this.set(p1, p2); }
+  set(p1, p2){ this.B = p1; this.T = p2; if (!this.stamps) this.stamps = []; }
+  update(dt, t){ this.prune(t); }
+  prune(t){ const cut = t - this.T; let i = 0; while (i < this.stamps.length && this.stamps[i] <= cut) i++; if (i > 0) this.stamps.splice(0, i); }
+  decide(req, t){ this.prune(t); if (this.stamps.length < this.B){ this.stamps.push(t); return 'allow'; } return 'deny'; }
+  chartVal(){ return this.stamps.length; } chartMax(){ return this.B; }
+  why(ok){ return ok ? `近 ${fmt1(this.T)}s 放行 ${this.stamps.length}/${this.B}` : `窗口内限额已满 ${this.stamps.length}/${this.B}`; }
+}
+
+const MODES = {
+  token:   { cls: TokenBucket,  p1: { lab:'生成速率 R（个/秒）', min:1,  max:16, step:0.5, def:6  }, p2: { lab:'桶容量 B（个）',    min:1, max:40, step:1,  def:8  }, chart:'桶内令牌', tip:'按速率 R 造令牌、桶容量 B 封顶；允许突发，最常用。', hint:'折算放行速率 ≈ R；建议 R≈6（=容量），B 用来吸收 3~5 秒短突发。' },
+  leaky:   { cls: LeakyBucket,  p1: { lab:'泄漏速率 R（个/秒）', min:1,  max:16, step:0.5, def:6  }, p2: { lab:'队列容量 B（个）',  min:1, max:40, step:1,  def:10 }, chart:'队列长度', tip:'请求先排队，按恒定速率 R 放行；输出绝对平滑。', hint:'放行恒为 R/秒；R≈6 最稳，队列 B 缓冲突发，太浅会拒。' },
+  fixed:   { cls: FixedWindow,  p1: { lab:'窗口限额 B（个）',    min:1,  max:40, step:1,   def:12 }, p2: { lab:'窗口时长 T（秒）',  min:0.5, max:5, step:0.5, def:2  }, chart:'窗口计数', tip:'每 T 秒最多放 B 个；窗口边界可能出现 2B 突发。', hint:'折算速率 = B/T，建议 ≈ 6/秒；注意窗口边界可能 2B 突发。' },
+  sliding: { cls: SlidingWindow, p1: { lab:'窗口限额 B（个）',   min:1,  max:40, step:1,   def:12 }, p2: { lab:'窗口时长 T（秒）',  min:0.5, max:5, step:0.5, def:2  }, chart:'窗口计数', tip:'任意连续 T 秒内最多 B 个；修复边界突发问题。', hint:'折算速率 = B/T，建议 ≈ 6/秒；无窗口边界突发问题。' },
+};
+
+/* ---------- 运行状态 ---------- */
+const G = {
+  status: 'idle',        // idle | running | won | sla-fail | crashed
+  paused: false, speed: 1,
+  t: 0,                  // 全局仿真时间
+  waveIdx: 0, waveT: 0, phase: 'intro', phaseT: 0,   // intro|running|break|drain|ended
+  mode: 'token',
+  params: { token:[6,8], leaky:[6,10], fixed:[12,2], sliding:[12,2] },
+  limiter: null,
+  requests: [], particles: [], samples: [], dlog: [],
+  spawned: 0, passed: 0, rejected: 0, reqSeq: 0,
+  spawnAcc: 0, spawnEMA: 0, passEMA: 0, arrEMA: 0,
+  overload: 0, peakLoad: 0, absorbThisTick: 0, allowThisTick: 0,
+  banner: null, rng: null, seed: 42,
+  hudT: -1, simAcc: 0,
+};
+
+function pendingCount(){
+  let n = 0;
+  for (const r of G.requests){
+    if (r.state === 'travel' || r.state === 'queued' || r.state === 'allowed') n++;
+  }
+  return n;
+}
+
+function waveRate(w, t){
+  let r = w.base + (w.wob ? w.wob * Math.sin(t * 0.7) : 0);
+  for (const b of w.bursts){
+    if (t >= b.t && t <= b.t + b.d){
+      const k = (t - b.t) / b.d;                  // 升余弦包络
+      r += b.a * 0.5 * (1 - Math.cos(k * Math.PI));
+    }
+  }
+  return Math.max(0, r);
+}
+
+/* ---------- 请求与粒子 ---------- */
+function spawnRequest(){
+  const lane = (G.reqSeq * 7 + ((G.rng() * LANES) | 0)) % LANES;
+  G.requests.push({
+    id: ++G.reqSeq, lane,
+    x: X_PORTAL + G.rng() * 14, y: LANE_Y[lane] + (G.rng() - 0.5) * 26,
+    state: 'travel', t0: G.t, hue: 190 + G.rng() * 40, wob: G.rng() * TAU,
+  });
+  G.spawned++;
+}
+function addParticle(p){ if (G.particles.length < 400) G.particles.push(p); }
+function fx429(x, y){ addParticle({ type:'txt', text:'429', x, y, vx:(G.rng()-.5)*30, vy:-46, life:0, ttl:1.1, color:'#ef476f', size:15 }); }
+function fxSpark(x, y, color){ addParticle({ type:'ring', x, y, life:0, ttl:0.35, color, r0:6, r1:26 }); }
+function fxAbsorb(x, y){ addParticle({ type:'ring', x, y, life:0, ttl:0.5, color:'#06d6a0', r0:8, r1:40 }); }
+
+/* ---------- 决策 ---------- */
+function decide(req){
+  const t = G.t;
+  const res = G.limiter.decide(req, t);
+  if (res === 'allow'){
+    G.passed++; G.allowThisTick++;
+    req.state = 'allowed';
+    fxSpark(X_GATE + 26, req.y, '#ffd166');
+    pushLog('a', `t=${fmt1(t)} #${req.id} 放行 · ${G.limiter.why(true)}`);
+  } else if (res === 'queue'){
+    req.state = 'queued'; req.qT = t;
+    pushLog('q', `t=${fmt1(t)} #${req.id} 排队 · ${G.limiter.why(true)}`);
+  } else {
+    G.rejected++;
+    req.state = 'denied'; req.dieT = t;
+    fx429(req.x, req.y - 14);
+    pushLog('d', `t=${fmt1(t)} #${req.id} 拒绝 · ${G.limiter.why(false)}`);
+  }
+}
+function pushLog(cls, text){
+  G.dlog.push({ cls, text });
+  if (G.dlog.length > 7) G.dlog.shift();
+}
+
+/* ---------- 单个仿真 tick ---------- */
+function tick(){
+  if (G.status !== 'running') return;
+  const dt = SIM_DT;
+  G.t += dt;
+  G.absorbThisTick = 0; G.allowThisTick = 0;
+  const spawned0 = G.spawned;   // 本 tick 生成数 = 差值，供到达速率 EMA 使用
+
+  /* --- 波次状态机 --- */
+  G.phaseT += dt;
+  const wv = WAVES[G.waveIdx];
+  if (G.phase === 'intro'){
+    if (G.phaseT >= 1.5){ G.phase = 'running'; G.phaseT = 0; }
+  } else if (G.phase === 'running'){
+    G.waveT += dt;
+    if (G.waveT >= wv.dur && pendingCount() === 0){
+      if (G.waveIdx >= WAVES.length - 1){ G.phase = 'drain'; G.phaseT = 0; }
+      else { G.phase = 'break'; G.phaseT = 0; showBanner(`第 ${G.waveIdx + 1} 波结束 · 可用率 ${fmtP(G.passed / Math.max(1, G.passed + G.rejected))}`, 2.8); }
+    }
+  } else if (G.phase === 'break'){
+    if (G.phaseT >= 3.5){
+      G.waveIdx++; G.waveT = 0; G.phase = 'running'; G.phaseT = 0;
+      showBanner(WAVES[G.waveIdx].name, 2.2);
+    }
+  } else if (G.phase === 'drain'){
+    if (pendingCount() === 0 && G.phaseT >= 1.0){ endRun(); return; }
+  }
+
+  /* --- 限流器更新 --- */
+  G.limiter.update(dt, G.t, (req) => {   // 漏桶放行回调
+    req.state = 'allowed'; G.passed++; G.allowThisTick++;
+    pushLog('a', `t=${fmt1(G.t)} #${req.id} 出队放行（速率 R=${fmt1(G.limiter.R)}/s）`);
+  });
+
+  /* --- 生成请求 --- */
+  if (G.phase === 'running' && G.waveT < wv.dur){
+    const rate = G.waveT < 1.5 ? 0 : waveRate(wv, G.waveT);
+    G.spawnAcc += rate * dt;
+    while (G.spawnAcc >= 1){ G.spawnAcc -= 1; spawnRequest(); }
+  }
+
+  /* --- 请求运动与判定 --- */
+  for (let i = G.requests.length - 1; i >= 0; i--){
+    const r = G.requests[i];
+    if (r.state === 'travel'){
+      r.x += TRAVEL_V * dt; r.y += Math.sin(G.t * 3 + r.wob) * 6 * dt;
+      if (r.x >= X_GATE) decide(r);
+    } else if (r.state === 'allowed'){
+      r.x += FLY_V * dt;
+      if (r.x >= X_SERVER){
+        G.requests.splice(i, 1);
+        G.absorbThisTick++;
+        fxAbsorb(X_SERVER - 26, LANE_Y[r.lane]);
+        continue;
+      }
+    } else if (r.state === 'denied'){
+      if (G.t - r.dieT > 0.9) G.requests.splice(i, 1);
+    } else if (r.state === 'queued'){
+      // 在闸门口排队等待，漏桶 update 中放行
+    }
+  }
+
+  /* --- 速率 EMA --- */
+  G.spawnEMA += (((G.spawned - spawned0) / dt) - G.spawnEMA) * clamp(dt / TAU_SPAWN, 0, 1);
+  G.passEMA  += ((G.allowThisTick / dt) - G.passEMA) * clamp(dt / TAU_PASS, 0, 1);
+  G.arrEMA   += ((G.absorbThisTick / dt) - G.arrEMA) * clamp(dt / TAU_ARR, 0, 1);
+  const load = G.arrEMA / C_RPS;
+  if (load > G.peakLoad) G.peakLoad = load;
+
+  /* --- 服务器过载 --- */
+  const surplus = G.arrEMA - C_RPS;
+  if (surplus > 0) G.overload = Math.min(1.2, G.overload + surplus * OVER_K * dt);
+  else             G.overload = Math.max(0, G.overload - OVER_DEC * dt);
+  if (G.overload >= 1.0){ G.status = 'crashed'; endRun(); return; }
+
+  /* --- 采样（图表） --- */
+  const lastS = G.samples[G.samples.length - 1];
+  if (!lastS || G.t - lastS.t >= 0.25){
+    G.samples.push({ t: G.t, arr: G.spawnEMA, pass: G.passEMA, lvl: G.limiter.chartVal() });
+    if (G.samples.length > 1400) G.samples.shift();
+  }
+
+  /* --- 粒子 --- */
+  for (let i = G.particles.length - 1; i >= 0; i--){
+    const p = G.particles[i];
+    p.life += dt;
+    if (p.life >= p.ttl){ G.particles.splice(i, 1); continue; }
+    if (p.type === 'txt'){ p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 60 * dt; }
+  }
+}
+
+/* ---------- 波次横幅 ---------- */
+function showBanner(text, dur){ G.banner = { text, t0: G.t, dur }; }
+
+/* ---------- 结束与复盘 ---------- */
+function endRun(){
+  G.phase = 'ended';
+  const total = G.passed + G.rejected;
+  const avail = total ? G.passed / total : 1;
+  if (G.status !== 'crashed') G.status = avail >= SLA ? 'won' : 'sla-fail';
+  showOverlay('end', avail);
+}
+function verdict(avail){
+  const p1 = G.params[G.mode][0], p2 = G.params[G.mode][1];
+  const tips = { token: '令牌桶：R 决定长期速率，B 只吸收短突发；R 持续高于容量才会过载。', leaky: '漏桶：输出恒为 R/秒最平滑，代价是请求要排队等待。', fixed: '固定窗口：注意窗口边界的 2B 突发风险，必要时缩小 T。', sliding: '滑动窗口：任意 T 秒内限额 B，没有边界突变问题。' };
+  if (G.status === 'crashed'){
+    return ['放行速率长期超过服务器容量 C（6/秒），过载积热导致宕机。',
+            `当前参数 ${G.mode === 'fixed' || G.mode === 'sliding' ? `B=${p1}, T=${p2}s` : `R=${p1}, B=${p2}`} 放得太宽。`,
+            '建议：R ≈ 6，B 只用来吸收 3~5 秒的短突发。'];
+  }
+  if (G.status === 'sla-fail'){
+    return [`整体可用率 ${fmtP(avail)}，低于 SLA 80%。`,
+            '限流过紧：参数长期低于到达速率，大量请求被 429。',
+            '建议：把 R（或 B/T 折算速率）提到接近 6/秒，观察拒绝率变化。'];
+  }
+  const rank = avail >= 0.95 ? 'S' : avail >= 0.90 ? 'A' : 'B';
+  return [ `峰值服务器负载 ${fmtP(clamp(G.peakLoad,0,9))}${G.peakLoad < 0.9 ? '，仍有余量' : '，贴着极限过的'}`,
+           tips[G.mode] ];
+}
+
+/* =========================================================================
+ *                              渲 染
+ * ========================================================================= */
+const cvs = document.getElementById('game');
+const ctx = cvs.getContext('2d');
+const ch1 = document.getElementById('ch1'), ch2 = document.getElementById('ch2');
+const c1 = ch1.getContext('2d'), c2 = ch2.getContext('2d');
+
+function fitCanvas(c, cx, lw, lh){
+  const dpr = window.devicePixelRatio || 1;
+  const rect = c.getBoundingClientRect();
+  const w = Math.max(1, Math.round(rect.width * dpr)), h = Math.max(1, Math.round(rect.height * dpr));
+  if (c.width !== w || c.height !== h){ c.width = w; c.height = h; }
+  // 等比 letterbox：容器比例 ≠ 逻辑比例时不拉伸，居中留边
+  const s = Math.min(w / lw, h / lh);
+  cx.setTransform(1, 0, 0, 1, 0, 0);
+  cx.clearRect(0, 0, w, h);
+  cx.setTransform(s, 0, 0, s, (w - lw * s) / 2, (h - lh * s) / 2);
+}
+function rr(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawBG(){
+  ctx.fillStyle = '#0a1120'; ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = 'rgba(76,201,240,.05)'; ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 64){ ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 0; y < H; y += 64){ ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+  // 泳道
+  ctx.strokeStyle = 'rgba(125,141,179,.14)'; ctx.setLineDash([10, 14]);
+  for (const y of LANE_Y){ ctx.beginPath(); ctx.moveTo(X_PORTAL + 20, y); ctx.lineTo(X_SERVER - 20, y); ctx.stroke(); }
+  ctx.setLineDash([]);
+  ctx.fillStyle = 'rgba(125,141,179,.5)'; ctx.font = '11px ui-monospace,Menlo,monospace';
+  ctx.fillText('请求入口', X_PORTAL - 40, 108); ctx.fillText('限流闸门', X_GATE - 26, 108); ctx.fillText('服务器', X_SERVER - 24, 108);
+}
+function drawPortal(){
+  const t = G.t;
+  for (let i = 0; i < 3; i++){
+    const k = ((t * 0.5 + i / 3) % 1);
+    ctx.strokeStyle = `rgba(179,136,235,${0.35 * (1 - k)})`; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(X_PORTAL, H / 2, 18 + k * 34, 210 + k * 60, 0, 0, TAU); ctx.stroke();
+  }
+  ctx.fillStyle = '#b388eb'; ctx.font = '600 13px -apple-system,"PingFang SC",sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('用户流量', X_PORTAL, H - 60);
+  ctx.textAlign = 'left';
+}
+function drawGate(){
+  const x = X_GATE, lim = G.limiter;
+  ctx.save(); ctx.translate(x, 0);
+  // 塔座
+  ctx.fillStyle = '#152240'; ctx.strokeStyle = '#2c4070'; ctx.lineWidth = 2;
+  rr(-46, H / 2 - 200, 92, 400, 14); ctx.fill(); ctx.stroke();
+  if (lim.kind === 'token'){
+    const frac = lim.tokens - Math.floor(lim.tokens);
+    ctx.fillStyle = 'rgba(255,209,102,.12)';
+    rr(-34, H / 2 + 30, 68, 130, 8); ctx.fill();
+    ctx.fillStyle = `rgba(255,209,102,${0.25 + 0.45 * frac})`;
+    rr(-34, H / 2 + 160 - 130 * clamp(lim.tokens / lim.B, 0, 1), 68, 130 * clamp(lim.tokens / lim.B, 0, 1), 8); ctx.fill();
+    const pips = Math.min(Math.floor(lim.tokens), 16);
+    for (let i = 0; i < pips; i++){
+      const px = -24 + (i % 4) * 16, py = H / 2 + 44 + ((i / 4) | 0) * 18;
+      ctx.fillStyle = '#ffd166'; ctx.beginPath(); ctx.arc(px, py, 4.5, 0, TAU); ctx.fill();
+    }
+    ctx.fillStyle = '#ffd166'; ctx.font = '600 12px ui-monospace,Menlo,monospace'; ctx.textAlign = 'center';
+    ctx.fillText(`${fmt1(lim.tokens)} / ${lim.B}`, 0, H / 2 + 26);
+    ctx.fillStyle = '#7d8db3'; ctx.font = '11px -apple-system,"PingFang SC",sans-serif';
+    ctx.fillText(`令牌桶  R=${fmt1(lim.R)}/s`, 0, H / 2 - 150);
+  } else if (lim.kind === 'leaky'){
+    const qn = lim.queue.length;
+    for (let i = 0; i < Math.min(qn, 12); i++){
+      ctx.fillStyle = '#ffd166'; rr(-56 - 0, LANE_Y[2] + 40 - i * 15, 22, 11, 3); ctx.fill();
+    }
+    ctx.fillStyle = '#7d8db3'; ctx.font = '11px -apple-system,"PingFang SC",sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(`漏桶  R=${fmt1(lim.R)}/s`, 0, H / 2 - 150);
+    ctx.fillStyle = '#ffd166'; ctx.font = '600 12px ui-monospace,Menlo,monospace';
+    ctx.fillText(`队列 ${qn}/${lim.B}`, 0, H / 2 + 26);
+    // 滴漏口
+    ctx.fillStyle = '#152240'; ctx.strokeStyle = '#2c4070';
+    ctx.beginPath(); ctx.moveTo(-16, H / 2 + 176); ctx.lineTo(16, H / 2 + 176); ctx.lineTo(0, H / 2 + 196); ctx.closePath(); ctx.fill(); ctx.stroke();
+  } else {
+    const prog = lim.kind === 'fixed' ? lim.winProg(G.t) : clamp((G.t % lim.T) / lim.T, 0, 1);
+    ctx.strokeStyle = '#2c4070'; ctx.lineWidth = 8;
+    ctx.beginPath(); ctx.arc(0, H / 2, 52, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = '#4cc9f0';
+    ctx.beginPath(); ctx.arc(0, H / 2, 52, -Math.PI / 2, -Math.PI / 2 + TAU * prog); ctx.stroke();
+    ctx.fillStyle = '#dbe7ff'; ctx.font = '600 16px ui-monospace,Menlo,monospace'; ctx.textAlign = 'center';
+    ctx.fillText(`${lim.chartVal()}/${lim.B}`, 0, H / 2 + 6);
+    ctx.fillStyle = '#7d8db3'; ctx.font = '11px -apple-system,"PingFang SC",sans-serif';
+    ctx.fillText(lim.kind === 'fixed' ? '固定窗口' : '滑动窗口', 0, H / 2 - 150);
+    ctx.fillText(`T=${fmt1(lim.T)}s`, 0, H / 2 + 76);
+  }
+  ctx.restore();
+}
+function drawServer(){
+  const x = X_SERVER, y = H / 2;
+  const load = clamp(G.arrEMA / C_RPS, 0, 2);
+  const dead = G.status === 'crashed';
+  const pulse = 1 + Math.sin(G.t * (2 + load * 6)) * 0.06 * (0.4 + load);
+  ctx.save(); ctx.translate(x, y);
+  for (let i = 0; i < 3; i++){
+    const k = ((G.t * (0.3 + load * 0.5) + i / 3) % 1);
+    ctx.strokeStyle = dead ? `rgba(239,71,111,${0.5 * (1 - k)})` : `rgba(76,201,240,${0.4 * (1 - k)})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, 46 + k * 70, 0, TAU); ctx.stroke();
+  }
+  ctx.rotate(G.t * 0.4);
+  ctx.strokeStyle = dead ? '#ef476f' : (load > 0.85 ? '#ffd166' : '#4cc9f0'); ctx.lineWidth = 3;
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++){
+    const a = i / 6 * TAU, r = 42 * pulse;
+    const px = Math.cos(a) * r, py = Math.sin(a) * r;
+    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  }
+  ctx.closePath(); ctx.stroke();
+  ctx.rotate(-G.t * 0.4);
+  ctx.fillStyle = dead ? '#ef476f' : '#4cc9f0';
+  ctx.font = '600 20px ui-monospace,Menlo,monospace'; ctx.textAlign = 'center';
+  ctx.fillText(dead ? '✕' : 'SRV', 0, 7);
+  ctx.fillStyle = '#7d8db3'; ctx.font = '11px -apple-system,"PingFang SC",sans-serif';
+  ctx.fillText(`容量 ${C_RPS}/s`, 0, 70);
+  ctx.restore();
+  // 过载条（画在服务器上方）
+  const oy = y - 130;
+  ctx.fillStyle = '#101a30'; ctx.strokeStyle = '#1c2740';
+  rr(x - 60, oy, 120, 12, 6); ctx.fill(); ctx.stroke();
+  const g = ctx.createLinearGradient(x - 60, 0, x + 60, 0);
+  g.addColorStop(0, '#8b1538'); g.addColorStop(1, '#ef476f');
+  ctx.fillStyle = g; ctx.globalAlpha = 0.55 + 0.45 * clamp(G.overload, 0, 1);
+  if (G.overload > 0.01) { rr(x - 58, oy + 2, 116 * clamp(G.overload, 0, 1), 8, 4); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = G.overload > 0.5 ? '#ef476f' : '#7d8db3'; ctx.font = '10px ui-monospace,Menlo,monospace'; ctx.textAlign = 'center';
+  ctx.fillText('过载热量', x, oy - 6); ctx.textAlign = 'left';
+}
+function drawRequests(){
+  for (const r of G.requests){
+    if (r.state === 'travel'){
+      ctx.fillStyle = `hsla(${r.hue},80%,72%,.9)`;
+      ctx.shadowColor = `hsla(${r.hue},80%,72%,.9)`; ctx.shadowBlur = 8;
+      ctx.beginPath(); ctx.arc(r.x, r.y, 7, 0, TAU); ctx.fill();
+      ctx.shadowBlur = 0;
+    } else if (r.state === 'queued'){
+      ctx.fillStyle = '#ffd166';
+      rr(r.x - 8, r.y - 6, 16, 12, 3); ctx.fill();
+    } else if (r.state === 'allowed'){
+      ctx.strokeStyle = 'rgba(6,214,160,.35)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(r.x - 26, r.y); ctx.lineTo(r.x - 6, r.y); ctx.stroke();
+      ctx.fillStyle = '#06d6a0'; ctx.shadowColor = '#06d6a0'; ctx.shadowBlur = 10;
+      ctx.beginPath(); ctx.arc(r.x, r.y, 7.5, 0, TAU); ctx.fill();
+      ctx.shadowBlur = 0;
+    } else if (r.state === 'denied'){
+      const k = 1 - (G.t - r.dieT) / 0.9;
+      ctx.globalAlpha = clamp(k, 0, 1);
+      ctx.fillStyle = '#ef476f';
+      ctx.beginPath(); ctx.arc(r.x, r.y + (1 - k) * 30, 6, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+function drawParticles(){
+  for (const p of G.particles){
+    const k = p.life / p.ttl;
+    if (p.type === 'txt'){
+      ctx.globalAlpha = 1 - k;
+      ctx.fillStyle = p.color; ctx.font = `700 ${p.size}px ui-monospace,Menlo,monospace`; ctx.textAlign = 'center';
+      ctx.fillText(p.text, p.x, p.y); ctx.textAlign = 'left';
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.globalAlpha = 1 - k;
+      ctx.strokeStyle = p.color; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.arc(p.x, p.y, lerp(p.r0, p.r1, k), 0, TAU); ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+function drawBanner(){
+  if (!G.banner) return;
+  const k = (G.t - G.banner.t0) / G.banner.dur;
+  if (k >= 1){ G.banner = null; return; }
+  const a = k < 0.15 ? k / 0.15 : (k > 0.8 ? (1 - k) / 0.2 : 1);
+  ctx.globalAlpha = clamp(a, 0, 1);
+  ctx.fillStyle = 'rgba(13,21,38,.92)'; ctx.strokeStyle = '#2a3c66'; ctx.lineWidth = 1.5;
+  rr(W / 2 - 250, 118, 500, 46, 12); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#dbe7ff'; ctx.font = '600 17px -apple-system,"PingFang SC",sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(G.banner.text, W / 2, 147); ctx.textAlign = 'left';
+  ctx.globalAlpha = 1;
+}
+function drawPausedStamp(){
+  if (!G.paused || G.status !== 'running') return;
+  ctx.fillStyle = 'rgba(255,209,102,.9)'; ctx.font = '700 13px ui-monospace,Menlo,monospace';
+  ctx.fillText(`⏸ 已暂停 · t=${fmt1(G.t)}s（单步推进观察决策）`, 20, H - 18);
+}
+
+/* ---------- 小图表 ---------- */
+function seriesPts(samples, key, tNow, span){
+  // 先按时间窗过滤再抽稀：避免全量跨步 + 窗口外点被钳到 x=0 堆成竖线
+  const cut = tNow - span;
+  let i0 = samples.length;
+  for (let i = samples.length - 1; i >= 0; i--){ if (samples[i].t < cut){ i0 = i + 1; break; } i0 = i; }
+  const n = samples.length - i0;
+  const stride = Math.max(1, Math.floor(n / 220));
+  const out = [];
+  for (let i = i0; i < samples.length; i += stride) out.push([samples[i].t, samples[i][key]]);
+  const lastSample = samples[samples.length - 1];
+  if (out.length >= 2 && out[out.length - 1][0] !== lastSample.t) out.push([lastSample.t, lastSample[key]]);
+  return out;
+}
+function drawLine(cx, cw, chh, pts, color, yMax, tNow, span){
+  if (pts.length < 2) return;
+  cx.strokeStyle = color; cx.lineWidth = 1.6; cx.beginPath();
+  for (let i = 0; i < pts.length; i++){
+    const px = ((pts[i][0] - (tNow - span)) / span) * cw;
+    const py = chh - clamp(pts[i][1] / yMax, 0, 1) * (chh - 8) - 4;
+    i ? cx.lineTo(px, py) : cx.moveTo(px, py);
+  }
+  cx.stroke();
+}
+function drawCharts(){
+  fitCanvas(ch1, c1, 300, 92); fitCanvas(ch2, c2, 300, 92);
+  const tNow = G.t, span = 60;
+  const yMax1 = Math.max(8, ...G.samples.slice(-240).map(s => s.arr)) * 1.15;
+  c1.clearRect(0, 0, 300, 92); c2.clearRect(0, 0, 300, 92);
+  // 容量参考线
+  const capY = 92 - clamp(C_RPS / yMax1, 0, 1) * 84 - 4;
+  c1.strokeStyle = 'rgba(255,255,255,.18)'; c1.setLineDash([4, 4]);
+  c1.beginPath(); c1.moveTo(0, capY); c1.lineTo(300, capY); c1.stroke(); c1.setLineDash([]);
+  drawLine(c1, 300, 92, seriesPts(G.samples, 'arr', tNow, span), '#b388eb', yMax1, tNow, span);
+  drawLine(c1, 300, 92, seriesPts(G.samples, 'pass', tNow, span), '#06d6a0', yMax1, tNow, span);
+  const yMax2 = Math.max(2, G.limiter ? G.limiter.chartMax() : 8);
+  drawLine(c2, 300, 92, seriesPts(G.samples, 'lvl', tNow, span), '#ffd166', yMax2, tNow, span);
+  c1.fillStyle = '#7d8db3'; c1.font = '9px ui-monospace,Menlo,monospace';
+  c1.fillText(`${fmt1(yMax1)} rps`, 4, 10);
+  c2.fillStyle = '#7d8db3'; c2.font = '9px ui-monospace,Menlo,monospace';
+  c2.fillText(`${yMax2}`, 4, 10);
+}
+
+/* ---------- HUD / DOM 同步 ---------- */
+const $ = id => document.getElementById(id);
+function syncHUD(){
+  if (Math.abs(G.t - G.hudT) < 0.099) return;
+  G.hudT = G.t;
+  const total = G.passed + G.rejected;
+  const avail = total ? G.passed / total : 1;
+  $('c-wave').textContent  = G.status === 'idle' ? '-' : `${G.waveIdx + 1}/${WAVES.length}`;
+  $('c-time').textContent  = fmtT(G.t);
+  $('c-total').textContent = G.spawned;
+  $('c-pass').textContent  = G.passed;
+  $('c-rej').textContent   = G.rejected;
+  const av = $('c-avail'); av.textContent = fmtP(avail);
+  av.className = avail >= SLA ? 'ok' : 'bad';
+  $('loadbar').firstElementChild.style.width = `${clamp(G.arrEMA / C_RPS, 0, 1.5) * 100 / 1.5}%`;
+  $('overbar').firstElementChild.style.width = `${clamp(G.overload, 0, 1) * 100}%`;
+  const lw = $('warn-load'), sw = $('warn-sla');
+  const hiLoad = G.status === 'running' && G.arrEMA / C_RPS > 0.85;
+  const hiRej  = G.status === 'running' && G.t > 8 && avail < 0.88 && total > 20;
+  lw.style.display = hiLoad ? '' : 'none'; lw.classList.toggle('warn', hiLoad);
+  sw.style.display = hiRej ? '' : 'none';  sw.classList.toggle('warn', hiRej);
+  // 教学提示
+  const teach = $('teach');
+  if (G.status !== 'running') teach.textContent = '目标：守住服务器，同时保住可用率 ≥ 80%';
+  else if (hiLoad) teach.textContent = '⚠ 放行速率逼近服务器容量（6/秒）——再高就要过载积热了，考虑下调 R';
+  else if (hiRej) teach.textContent = '⚠ 拒绝率偏高：提高 R，或增大 B / 窗口限额';
+  else if (G.phase === 'break') teach.textContent = '休整期：趁现在调整参数，下一波马上来';
+  else teach.textContent = MODES[G.mode].tip;
+  // 决策日志
+  const ul = $('decision-log');
+  ul.innerHTML = G.dlog.length
+    ? G.dlog.map(d => `<li class="${d.cls}">${d.text}</li>`).join('')
+    : '<li>等待开始…</li>';
+}
+
+/* ---------- 参数面板 ---------- */
+function applyParamPanel(){
+  const m = MODES[G.mode], [v1, v2] = G.params[G.mode];
+  const s1 = $('p1'), s2 = $('p2');
+  s1.min = m.p1.min; s1.max = m.p1.max; s1.step = m.p1.step; s1.value = v1;
+  s2.min = m.p2.min; s2.max = m.p2.max; s2.step = m.p2.step; s2.value = v2;
+  $('p1lab').textContent = m.p1.lab; $('p2lab').textContent = m.p2.lab;
+  $('p1val').textContent = fmt1(v1); $('p2val').textContent = fmt1(v2);
+  $('ch2lab').textContent = m.chart;
+  $('param-hint').textContent = m.hint;
+  document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('on', b.dataset.mode === G.mode));
+}
+function pushParamsToLimiter(){
+  const [v1, v2] = G.params[G.mode];
+  G.limiter.set(v1, v2);
+}
+function setMode(mode, silent){
+  if (!MODES[mode]) return;
+  if (mode === G.mode && G.limiter) return;   // 同模式重复点击：不重建限流器、不重置其状态
+  // 切换时：排队中的请求放行，避免状态悬挂
+  if (G.limiter && G.limiter.kind === 'leaky'){
+    for (const r of G.requests) if (r.state === 'queued'){ r.state = 'allowed'; G.passed++; pushLog('a', `t=${fmt1(G.t)} #${r.id} 切换模式，排队请求直接放行`); }
+  }
+  G.mode = mode;
+  G.limiter = new MODES[mode].cls(G.params[mode][0], G.params[mode][1]);
+  if (!silent) pushLog('q', `t=${fmt1(G.t)} 切换算法 → ${{token:'令牌桶',leaky:'漏桶',fixed:'固定窗口',sliding:'滑动窗口'}[mode]}`);
+  applyParamPanel();
+}
+
+/* ---------- 覆盖层 ---------- */
+const overlay = $('overlay'), ovCard = $('ov-card');
+function hideOverlay(){ overlay.classList.add('hide'); }
+function showOverlay(kind, avail){
+  overlay.classList.remove('hide');
+  if (kind === 'start'){
+    ovCard.innerHTML = `
+      <h1>限流塔防 <em>Token Bucket Defense</em></h1>
+      <div class="sub">一波波请求小怪冲向你的服务器。<b>限流闸门</b>是你的炮塔——调好参数，决定谁能过去：<br>
+      放太多 → 服务器过载宕机；放太少 → 可用率跌破 SLA 80%。找到平衡，活过 5 波。</div>
+      <div class="modes-help">
+        <b>令牌桶</b>：按 R 造令牌、桶容量 B 封顶，允许突发，最常用。<br>
+        <b>漏桶</b>：请求排队，恒定速率 R 放行，输出绝对平滑。<br>
+        <b>固定窗口</b>：每 T 秒最多 B 个，窗口边界可能 2B 突发。<br>
+        <b>滑动窗口</b>：任意连续 T 秒内最多 B 个，修复边界问题。
+      </div>
+      <ul>
+        <li>服务器处理能力固定 <b>6 请求/秒</b>——放行速率长期超过它就会积热宕机</li>
+        <li>侧栏滑杆实时调整参数；⏸ 暂停后可⏭ 单步，逐个请求观察决策</li>
+        <li>曲线面板：紫=到达速率，绿=放行速率，金=${MODES[G.mode].chart}，白虚线=服务器容量</li>
+      </ul>
+      <div class="btns">${G.status === 'running'
+        ? '<button id="ov-back">↩ 返回游戏</button><button class="primary" id="ov-start">🔄 重新开始</button>'
+        : '<button class="primary" id="ov-start">🚀 开始防御</button>'}</div>`;
+    const back = $('ov-back');
+    if (back) back.onclick = () => { hideOverlay(); G.paused = false; syncPauseBtn(); };
+    $('ov-start').onclick = () => { resetRun(); startRun(); hideOverlay(); };
+  } else {
+    const won = G.status === 'won';
+    const rank = won ? (avail >= 0.95 ? 'S' : avail >= 0.90 ? 'A' : 'B') : null;
+    const emoji = G.status === 'crashed' ? '💥' : won ? '🏆' : '📉';
+    const title = G.status === 'crashed' ? '服务器过载宕机' : won ? '防御成功！' : 'SLA 不达标';
+    const total = G.passed + G.rejected;
+    ovCard.innerHTML = `
+      <div class="rank">${emoji}${rank ? `<span style="font-size:22px;color:var(--gold)"> · ${rank} 评级</span>` : ''}</div>
+      <h1 style="text-align:center">${title}</h1>
+      <div class="sub" style="text-align:center">${G.status === 'crashed' ? '过载热量拉满——放得太多，服务器烧了' : won ? '顶住了全部 5 波流量' : `整体可用率 ${fmtP(avail)} &lt; 80%——放得太少，用户流失`}</div>
+      <div class="grid">
+        <div class="stat"><b>${G.spawned}</b><span>总请求</span></div>
+        <div class="stat"><b style="color:var(--green)">${G.passed}</b><span>放行</span></div>
+        <div class="stat"><b style="color:var(--red)">${G.rejected}</b><span>拒绝</span></div>
+        <div class="stat"><b>${fmtP(avail)}</b><span>可用率</span></div>
+        <div class="stat"><b>${fmtP(clamp(G.peakLoad, 0, 9))}</b><span>峰值负载</span></div>
+        <div class="stat"><b>${total ? fmtT(G.t) : '-'}</b><span>耗时</span></div>
+      </div>
+      <ul>${verdict(avail).map(v => `<li>${v}</li>`).join('')}</ul>
+      <div class="btns"><button class="primary" id="ov-retry">↺ 再来一局</button><button id="ov-tune">⚙ 调参数再战</button></div>`;
+    $('ov-retry').onclick = () => { resetRun(); startRun(); hideOverlay(); };
+    $('ov-tune').onclick = () => { resetRun(); hideOverlay(); showBanner('已重置：调整好参数后按 ▶ 或空格开始', 3); G.paused = true; syncPauseBtn(); };
+  }
+}
+
+/* ---------- 生命周期 ---------- */
+function resetRun(seed){
+  G.seed = seed === undefined ? G.seed : seed;
+  G.rng = mulberry32(G.seed);
+  G.status = 'idle'; G.paused = false; G.speed = 1;
+  G.t = 0; G.waveIdx = 0; G.waveT = 0; G.phase = 'intro'; G.phaseT = 0;
+  G.requests = []; G.particles = []; G.samples = []; G.dlog = [];
+  G.spawned = 0; G.passed = 0; G.rejected = 0; G.reqSeq = 0;
+  G.spawnAcc = 0; G.spawnEMA = 0; G.passEMA = 0; G.arrEMA = 0;
+  G.overload = 0; G.peakLoad = 0; G.banner = null; G.hudT = -1; G.simAcc = 0;
+  G.limiter = new MODES[G.mode].cls(G.params[G.mode][0], G.params[G.mode][1]);
+  applyParamPanel(); syncPauseBtn(); syncSpeedBtn();
+}
+function startRun(){
+  if (G.status === 'idle'){ G.status = 'running'; G.paused = false; showBanner(WAVES[0].name, 2.2); }
+}
+function syncPauseBtn(){ $('b-pause').textContent = G.paused ? '▶ 继续' : '⏸ 暂停'; }
+function syncSpeedBtn(){ $('b-speed').textContent = `⏩ ×${G.speed}`; }
+
+/* ---------- 输入绑定 ---------- */
+$('b-pause').onclick = () => {
+  if (G.status === 'running'){ G.paused = !G.paused; syncPauseBtn(); }
+  else if (G.status === 'idle'){ startRun(); hideOverlay(); syncPauseBtn(); }
+};
+$('b-step').onclick = () => {
+  if (G.status !== 'running') return;
+  if (!G.paused){ G.paused = true; syncPauseBtn(); }
+  tickN(3);   // 单步 = 0.1s
+};
+$('b-speed').onclick = () => { G.speed = G.speed === 1 ? 2 : G.speed === 2 ? 4 : 1; syncSpeedBtn(); };
+$('b-restart').onclick = () => { resetRun(); startRun(); hideOverlay(); };
+$('b-help').onclick = () => {
+  if (G.status === 'running' && !G.paused){ G.paused = true; syncPauseBtn(); }
+  showOverlay('start');
+};
+document.querySelectorAll('.mode-btn').forEach(b => b.onclick = () => setMode(b.dataset.mode));
+$('p1').oninput = e => { G.params[G.mode][0] = parseFloat(e.target.value); $('p1val').textContent = fmt1(G.params[G.mode][0]); pushParamsToLimiter(); };
+$('p2').oninput = e => { G.params[G.mode][1] = parseFloat(e.target.value); $('p2val').textContent = fmt1(G.params[G.mode][1]); pushParamsToLimiter(); };
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type === 'range' && e.key.startsWith('Arrow')) return;
+  if (!overlay.classList.contains('hide')){
+    // 覆盖层打开：仅允许 Esc 返回游戏（对局中）或空格开始（首屏），其余快捷键屏蔽
+    if (e.key === 'Escape' && G.status === 'running'){ hideOverlay(); G.paused = false; syncPauseBtn(); }
+    else if (e.code === 'Space' && G.status === 'idle'){ e.preventDefault(); startRun(); hideOverlay(); }
+    return;
+  }
+  if (e.code === 'Space'){ e.preventDefault(); if (G.status === 'running'){ G.paused = !G.paused; syncPauseBtn(); } else if (G.status === 'idle'){ startRun(); hideOverlay(); } }
+  else if (e.key === 's' || e.key === 'S'){ $('b-step').click(); }
+  else if (e.key === 'r' || e.key === 'R'){ resetRun(); startRun(); hideOverlay(); }
+  else if (['1','2','3','4'].includes(e.key)) setMode(['token','leaky','fixed','sliding'][+e.key - 1]);
+});
+
+/* ---------- 主循环 ---------- */
+let lastRAF = performance.now();
+function frame(now){
+  requestAnimationFrame(frame);   // 先注册下一帧：单帧异常不至于杀死渲染循环
+  const wall = Math.min(0.25, (now - lastRAF) / 1000);   // 后台切回防跳变
+  lastRAF = now;
+  if (G.status === 'running' && !G.paused){
+    G.simAcc += wall * G.speed;
+    let n = Math.floor(G.simAcc / SIM_DT);
+    G.simAcc -= n * SIM_DT;
+    tickN(Math.min(n, 600));
+  }
+  render();
+}
+function tickN(n){ n = clamp(n | 0, 0, 3600); for (let i = 0; i < n && G.status === 'running'; i++) tick(); }
+function render(){
+  fitCanvas(cvs, ctx, W, H);
+  drawBG(); drawPortal(); drawGate(); drawServer();
+  drawRequests(); drawParticles(); drawBanner(); drawPausedStamp();
+  drawCharts(); syncHUD();
+}
+
+/* ---------- 自动化测试 API ---------- */
+window.__game = {
+  version: '1.0.0',
+  reset(seed){ resetRun(seed); return this.state(); },
+  start(){ startRun(); return this.state(); },
+  pause(){ G.paused = true; syncPauseBtn(); return G.paused; },
+  resume(){ G.paused = false; syncPauseBtn(); return G.paused; },
+  step(n){ tickN(n === undefined ? 3 : n); return this.state(); },
+  tick(n){ tickN(n === undefined ? 1 : n); return this.state(); },
+  setMode(m){ setMode(m, true); return this.state(); },
+  setParams(a, b){
+    G.params[G.mode] = [clamp(a, MODES[G.mode].p1.min, MODES[G.mode].p1.max), clamp(b, MODES[G.mode].p2.min, MODES[G.mode].p2.max)];
+    pushParamsToLimiter(); applyParamPanel();
+    return this.state();
+  },
+  setSpeed(s){ G.speed = s; return G.speed; },
+  state(){
+    return {
+      t: G.t, status: G.status, paused: G.paused, speed: G.speed,
+      wave: G.waveIdx + 1, waveT: G.waveT, phase: G.phase,
+      mode: G.mode, p1: G.params[G.mode][0], p2: G.params[G.mode][1],
+      spawned: G.spawned, passed: G.passed, rejected: G.rejected,
+      pending: pendingCount(), queued: G.limiter && G.limiter.queue ? G.limiter.queue.length : 0,
+      tokens: G.limiter ? G.limiter.chartVal() : 0, chartMax: G.limiter ? G.limiter.chartMax() : 0,
+      availability: (G.passed + G.rejected) ? G.passed / (G.passed + G.rejected) : 1,
+      overload: G.overload, loadEMA: G.arrEMA / C_RPS, peakLoad: G.peakLoad,
+      banner: G.banner ? G.banner.text : null,
+    };
+  },
+  history(){ return G.samples.slice(); },
+};
+
+/* ---------- 启动 ---------- */
+resetRun(42);
+showOverlay('start');
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
